@@ -87,6 +87,45 @@ async def speak(text, path):
     await edge_tts.Communicate(text, VOICE, rate="+8%").save(str(path))
 
 
+def backup_speak(text, path):
+    """Backup आवाज़ (Google Translate), जब edge-tts न चले।"""
+    parts, line = [], ""
+    for word in text.split():
+        if line and len(line) + len(word) > 180:
+            parts.append(line)
+            line = ""
+        line = f"{line} {word}".strip()
+    parts.append(line)
+    data = b""
+    for part in parts:
+        r = requests.get("https://translate.google.com/translate_tts",
+                         params={"ie": "UTF-8", "client": "tw-ob", "tl": "hi", "q": part},
+                         headers={"User-Agent": "Mozilla/5.0"}, timeout=60)
+        r.raise_for_status()
+        data += r.content
+    raw = path.with_suffix(".raw.mp3")
+    raw.write_bytes(data)
+    run("ffmpeg", "-y", "-loglevel", "error", "-i", str(raw), "-filter:a", "atempo=1.15", str(path))
+
+
+def speak_all(texts, paths):
+    """पूरे वीडियो में एक ही आवाज़ रहे।"""
+    try:
+        for text, path in zip(texts, paths):
+            for attempt in range(3):
+                try:
+                    asyncio.run(speak(text, path))
+                    break
+                except Exception as e:
+                    if attempt == 2:
+                        raise
+                    time.sleep(5)
+    except Exception as e:
+        print("edge-tts नहीं चला, backup आवाज़ इस्तेमाल हो रही है:", e)
+        for text, path in zip(texts, paths):
+            backup_speak(text, path)
+
+
 def subtitle_file(text, seconds, path):
     end = f"0:00:{seconds:05.2f}"
     path.write_text(f"""[Script Info]
@@ -109,9 +148,10 @@ def make_video(script, folder):
     work = folder / "work"
     work.mkdir(exist_ok=True)
     clips = []
+    speak_all([s["text"] for s in script["scenes"]],
+              [work / f"{n}.mp3" for n in range(len(script["scenes"]))])
     for n, scene in enumerate(script["scenes"]):
         audio, footage = work / f"{n}.mp3", work / f"{n}.src.mp4"
-        asyncio.run(speak(scene["text"], audio))
         seconds = duration(audio)
         subtitle_file(scene["text"].replace("\n", " "), seconds, work / f"{n}.ass")
         if stock_video(scene.get("search", TOPIC), footage):
